@@ -80,17 +80,41 @@
     return Number.isFinite(n) ? n : 0;
   }
 
-  function formatQty(n) {
-    if (!Number.isFinite(n)) return '—';
-    if (Math.abs(n - Math.round(n)) < 1e-9) return String(Math.round(n));
-    return String(n);
+  function parseNumber(val) {
+    if (val === '' || val === null || val === undefined) return null;
+    let s = String(val).replace(/,/g, '').trim();
+    if (/^\d+\.0+$/.test(s)) s = s.replace(/\.0+$/, '');
+    const n = Number(s);
+    return Number.isFinite(n) ? n : null;
   }
 
+  function isMoneyHeader(header) {
+    const h = String(header || '');
+    return h === 'مبلغ' || h.includes('مبلغ') || h.includes('قیمت');
+  }
+
+  /** اعداد صحیح: 198,198,000 — بدون .0 */
   function formatMoney(val) {
     if (val === '' || val === null || val === undefined) return '';
-    const n = Number(String(val).replace(/,/g, ''));
-    if (!Number.isFinite(n)) return String(val);
-    return n.toLocaleString('fa-IR');
+    const n = parseNumber(val);
+    if (n === null) return String(val);
+    if (Math.abs(n - Math.round(n)) < 1e-9) {
+      return Math.round(n).toLocaleString('en-US');
+    }
+    return n.toLocaleString('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 0 });
+  }
+
+  function formatQty(n) {
+    if (!Number.isFinite(n)) return '—';
+    if (Math.abs(n - Math.round(n)) < 1e-9) return Math.round(n).toLocaleString('en-US');
+    return n.toLocaleString('en-US', { maximumFractionDigits: 4, minimumFractionDigits: 0 });
+  }
+
+  function moneyCellForExcel(val) {
+    const n = parseNumber(val);
+    if (n === null) return val;
+    if (Math.abs(n - Math.round(n)) < 1e-9) return Math.round(n);
+    return n;
   }
 
   function findHeaderRow(matrix, maxScan) {
@@ -346,7 +370,7 @@
       result.headers.forEach((_, ci) => {
         const td = document.createElement('td');
         let val = row.cells[ci];
-        if (result.headers[ci] === 'مبلغ' || (ci === 4 && String(result.headers[ci]).includes('مبلغ'))) {
+        if (isMoneyHeader(result.headers[ci])) {
           val = formatMoney(val);
         } else if (result.headers[ci] === 'موجودی') {
           val = row.found ? formatQty(row.qty) : '—';
@@ -383,7 +407,7 @@
       result.headers.forEach((h, ci) => {
         const td = document.createElement('td');
         let val = row.cells[ci];
-        if (h === 'مبلغ' || String(h).includes('مبلغ')) val = formatMoney(val);
+        if (isMoneyHeader(h)) val = formatMoney(val);
         else if (h === 'موجودی') val = row.found ? formatQty(row.qty) : '—';
         td.textContent = val === undefined || val === null ? '' : String(val);
         tr.appendChild(td);
@@ -420,24 +444,80 @@
     }
   }
 
+  function waitFrames(n) {
+    return new Promise((resolve) => {
+      let i = 0;
+      function tick() {
+        i += 1;
+        if (i >= n) resolve();
+        else requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    });
+  }
+
   async function exportPdf() {
     if (!lastResult) return;
     updatePdfMeta();
     saveSettings();
+    fillPdfTable(lastResult);
+
+    const mask = document.createElement('div');
+    mask.className = 'pdf-export-mask';
+    mask.textContent = 'در حال ساخت PDF…';
+    document.body.appendChild(mask);
+
+    pdfRoot.removeAttribute('aria-hidden');
+    pdfRoot.classList.add('pdf-exporting');
+
+    const captureW = Math.max(pdfRoot.scrollWidth, pdfRoot.offsetWidth, 1);
+    const captureH = Math.max(pdfRoot.scrollHeight, pdfRoot.offsetHeight, 1);
+
     const opt = {
-      margin: [10, 10, 14, 10],
+      margin: [8, 8, 12, 8],
       filename: 'stock-report.pdf',
-      image: { type: 'jpeg', quality: 0.95 },
-      html2canvas: { scale: 2, useCORS: true, logging: false },
+      image: { type: 'jpeg', quality: 0.98 },
+      html2canvas: {
+        scale: 2,
+        useCORS: true,
+        logging: false,
+        backgroundColor: '#ffffff',
+        width: captureW,
+        height: captureH,
+        scrollX: 0,
+        scrollY: 0,
+        onclone: (clonedDoc) => {
+          const node = clonedDoc.getElementById('pdfRoot');
+          if (!node) return;
+          node.style.opacity = '1';
+          node.style.background = '#ffffff';
+          node.style.position = 'relative';
+          node.style.left = '0';
+          node.style.top = '0';
+          node.style.width = captureW + 'px';
+          node.style.minHeight = captureH + 'px';
+          node.style.height = 'auto';
+          node.style.display = 'block';
+          node.style.overflow = 'visible';
+        },
+      },
       jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' },
-      pagebreak: { mode: ['avoid-all', 'css', 'legacy'] },
+      pagebreak: { mode: ['css', 'legacy'] },
     };
+
     btnPdf.disabled = true;
     try {
+      if (document.fonts && document.fonts.ready) {
+        await document.fonts.ready;
+      }
+      await waitFrames(3);
       await html2pdf().set(opt).from(pdfRoot).save();
     } catch (e) {
       showError('ساخت PDF ناموفق بود: ' + (e.message || String(e)));
     } finally {
+      pdfRoot.classList.remove('pdf-exporting');
+      pdfRoot.setAttribute('aria-hidden', 'true');
+      mask.remove();
       btnPdf.disabled = false;
     }
   }
@@ -447,11 +527,30 @@
     const aoa = [lastResult.headers];
     lastResult.rows.forEach((r) => {
       const line = r.cells.slice();
-      const qIdx = lastResult.headers.indexOf('موجودی');
-      if (qIdx >= 0) line[qIdx] = r.found ? r.qty : '';
+      lastResult.headers.forEach((h, i) => {
+        if (isMoneyHeader(h)) line[i] = moneyCellForExcel(line[i]);
+        else if (h === 'موجودی') {
+          line[i] = r.found ? moneyCellForExcel(r.qty) : '';
+        }
+      });
       aoa.push(line);
     });
     const ws = XLSX.utils.aoa_to_sheet(aoa);
+    const moneyCols = lastResult.headers.map((h, i) => (isMoneyHeader(h) ? i : -1)).filter((i) => i >= 0);
+    const qtyIdx = lastResult.headers.indexOf('موجودی');
+    const intFmt = '#,##0';
+    for (let r = 1; r < aoa.length; r++) {
+      moneyCols.forEach((c) => {
+        const addr = XLSX.utils.encode_cell({ r, c });
+        const cell = ws[addr];
+        if (cell && typeof cell.v === 'number') cell.z = intFmt;
+      });
+      if (qtyIdx >= 0) {
+        const addr = XLSX.utils.encode_cell({ r, c: qtyIdx });
+        const cell = ws[addr];
+        if (cell && typeof cell.v === 'number') cell.z = intFmt;
+      }
+    }
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'گزارش');
     XLSX.writeFile(wb, 'stock-merged.xlsx');
