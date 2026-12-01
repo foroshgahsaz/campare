@@ -361,17 +361,41 @@ parse_Primary(n.content)}catch(l){}a="/EncryptionInfo";n=Qe.find(e,a);if(!n||!n.
     return Number.isFinite(n) ? n : 0;
   }
 
-  function formatQty(n) {
-    if (!Number.isFinite(n)) return '—';
-    if (Math.abs(n - Math.round(n)) < 1e-9) return String(Math.round(n));
-    return String(n);
+  function parseNumber(val) {
+    if (val === '' || val === null || val === undefined) return null;
+    let s = String(val).replace(/,/g, '').trim();
+    if (/^\d+\.0+$/.test(s)) s = s.replace(/\.0+$/, '');
+    const n = Number(s);
+    return Number.isFinite(n) ? n : null;
   }
 
+  function isMoneyHeader(header) {
+    const h = String(header || '');
+    return h === 'مبلغ' || h.includes('مبلغ') || h.includes('قیمت');
+  }
+
+  /** اعداد صحیح: 198,198,000 — بدون .0 */
   function formatMoney(val) {
     if (val === '' || val === null || val === undefined) return '';
-    const n = Number(String(val).replace(/,/g, ''));
-    if (!Number.isFinite(n)) return String(val);
-    return n.toLocaleString('fa-IR');
+    const n = parseNumber(val);
+    if (n === null) return String(val);
+    if (Math.abs(n - Math.round(n)) < 1e-9) {
+      return Math.round(n).toLocaleString('en-US');
+    }
+    return n.toLocaleString('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 0 });
+  }
+
+  function formatQty(n) {
+    if (!Number.isFinite(n)) return '—';
+    if (Math.abs(n - Math.round(n)) < 1e-9) return Math.round(n).toLocaleString('en-US');
+    return n.toLocaleString('en-US', { maximumFractionDigits: 4, minimumFractionDigits: 0 });
+  }
+
+  function moneyCellForExcel(val) {
+    const n = parseNumber(val);
+    if (n === null) return val;
+    if (Math.abs(n - Math.round(n)) < 1e-9) return Math.round(n);
+    return n;
   }
 
   function findHeaderRow(matrix, maxScan) {
@@ -627,7 +651,7 @@ parse_Primary(n.content)}catch(l){}a="/EncryptionInfo";n=Qe.find(e,a);if(!n||!n.
       result.headers.forEach((_, ci) => {
         const td = document.createElement('td');
         let val = row.cells[ci];
-        if (result.headers[ci] === 'مبلغ' || (ci === 4 && String(result.headers[ci]).includes('مبلغ'))) {
+        if (isMoneyHeader(result.headers[ci])) {
           val = formatMoney(val);
         } else if (result.headers[ci] === 'موجودی') {
           val = row.found ? formatQty(row.qty) : '—';
@@ -664,7 +688,7 @@ parse_Primary(n.content)}catch(l){}a="/EncryptionInfo";n=Qe.find(e,a);if(!n||!n.
       result.headers.forEach((h, ci) => {
         const td = document.createElement('td');
         let val = row.cells[ci];
-        if (h === 'مبلغ' || String(h).includes('مبلغ')) val = formatMoney(val);
+        if (isMoneyHeader(h)) val = formatMoney(val);
         else if (h === 'موجودی') val = row.found ? formatQty(row.qty) : '—';
         td.textContent = val === undefined || val === null ? '' : String(val);
         tr.appendChild(td);
@@ -784,11 +808,30 @@ parse_Primary(n.content)}catch(l){}a="/EncryptionInfo";n=Qe.find(e,a);if(!n||!n.
     const aoa = [lastResult.headers];
     lastResult.rows.forEach((r) => {
       const line = r.cells.slice();
-      const qIdx = lastResult.headers.indexOf('موجودی');
-      if (qIdx >= 0) line[qIdx] = r.found ? r.qty : '';
+      lastResult.headers.forEach((h, i) => {
+        if (isMoneyHeader(h)) line[i] = moneyCellForExcel(line[i]);
+        else if (h === 'موجودی') {
+          line[i] = r.found ? moneyCellForExcel(r.qty) : '';
+        }
+      });
       aoa.push(line);
     });
     const ws = XLSX.utils.aoa_to_sheet(aoa);
+    const moneyCols = lastResult.headers.map((h, i) => (isMoneyHeader(h) ? i : -1)).filter((i) => i >= 0);
+    const qtyIdx = lastResult.headers.indexOf('موجودی');
+    const intFmt = '#,##0';
+    for (let r = 1; r < aoa.length; r++) {
+      moneyCols.forEach((c) => {
+        const addr = XLSX.utils.encode_cell({ r, c });
+        const cell = ws[addr];
+        if (cell && typeof cell.v === 'number') cell.z = intFmt;
+      });
+      if (qtyIdx >= 0) {
+        const addr = XLSX.utils.encode_cell({ r, c: qtyIdx });
+        const cell = ws[addr];
+        if (cell && typeof cell.v === 'number') cell.z = intFmt;
+      }
+    }
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'گزارش');
     XLSX.writeFile(wb, 'stock-merged.xlsx');
